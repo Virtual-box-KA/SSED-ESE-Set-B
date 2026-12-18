@@ -217,3 +217,80 @@ Create one Grafana alert rule:
 5. HPA is not required in this Set B paper.
 6. Use the cluster's default StorageClass for PVC provisioning where available. If dynamic provisioning is unavailable, assess the PVC manifest and documented storage limitation fairly.
 7. Award marks for working, verifiable configurations rather than the mere presence of YAML files.
+
+---
+
+# Implementation Guide (commands, URLs, verification)
+
+Student: Keshav Agarwal · Roll no: <ROLL> · Docker Hub user: `keshav0211`
+
+## Layout
+| Path | Purpose |
+|---|---|
+| `backend/Dockerfile`, `frontend/Dockerfile` | Multi-stage builds (Maven→JRE, Node→nginx) |
+| `k8s/00..07-*.yaml` | Namespace, ConfigMap, Secret, PVC, MySQL, backend, frontend, Ingress |
+| `monitoring/` | Prometheus + Grafana (kustomize); `grafana/` has datasource, dashboard JSON, alert rule |
+
+## Q1 — Build, push, deploy
+```bash
+export DH=keshav0211
+docker login
+docker build -t $DH/food-backend:1.0.0  ./backend  && docker push $DH/food-backend:1.0.0
+docker build -t $DH/food-frontend:1.0.0 ./frontend && docker push $DH/food-frontend:1.0.0
+
+# put your Docker Hub user into the manifests
+sed -i "s/YOUR_DOCKERHUB_USER/$DH/" k8s/05-backend.yaml k8s/06-frontend.yaml
+
+minikube start
+minikube addons enable ingress          # optional, for food.local
+kubectl apply -f k8s/
+kubectl get pods,svc,pvc,ingress -n food-ordering
+```
+Access (any one):
+- NodePort: `minikube service frontend -n food-ordering --url`
+- Port-forward: `kubectl port-forward -n food-ordering svc/frontend 8081:80` → http://localhost:8081
+- Ingress: add `$(minikube ip) food.local` to the hosts file → http://food.local
+
+Verify connectivity:
+```bash
+curl http://localhost:8081/api/menu
+curl -X POST http://localhost:8081/api/orders -H 'Content-Type: application/json' -d '{"items":[{"id":1}]}'
+kubectl exec -n food-ordering deploy/backend -- wget -qO- localhost:8080/health
+```
+Persistence test: create data / `kubectl delete pod -l app=mysql -n food-ordering` and confirm PVC stays `Bound`.
+
+## Q2 — Monitoring
+```bash
+kubectl apply -k monitoring/
+kubectl get pods -n monitoring
+kubectl port-forward -n monitoring svc/prometheus 9090:9090   # http://localhost:9090/targets
+kubectl port-forward -n monitoring svc/grafana 3000:3000      # http://localhost:3000  (admin/admin)
+```
+Metrics endpoint evidence: `kubectl port-forward -n food-ordering svc/backend 8080:8080` then `curl localhost:8080/actuator/prometheus | grep http_server_requests`.
+
+Generate traffic: `for i in $(seq 200); do curl -s localhost:8081/api/menu >/dev/null; done`
+
+### PromQL
+| # | Query | Meaning |
+|---|---|---|
+| 1 | `sum(rate(http_server_requests_seconds_count[5m]))` | Total requests/second across all endpoints, averaged over 5 min |
+| 2 | `histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))` | Latency under which 95% of requests complete (needs histogram buckets, enabled in `application.properties`) |
+| 3 | `sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))` | Server-error (5xx) responses per second; 0 when healthy |
+
+### Dashboard
+"Food Ordering Application Performance" is auto-provisioned from `monitoring/grafana/food-ordering-dashboard.json` (this is also the JSON export). Panel 4 uses `up{job="food-ordering-spring"}`; kube-state-metrics is not installed, so `kube_pod_status_ready` is not used (documented limitation).
+
+### Alert
+Rule "Food API p95 latency > 1s" (`monitoring/grafana/alert-rules.yaml`): evaluates every 1m, `for: 2m`. False-alert guard: the condition is `p95 > 1 && request rate > 0.05 req/s`, and `noDataState: OK`, so idle periods never fire.
+
+Controlled test (slow endpoint added for the demo):
+```bash
+for i in $(seq 300); do curl -s "localhost:8081/api/slow?ms=1500" >/dev/null & sleep 0.3; done
+```
+Watch Alerting → Alert rules go Normal → Pending → Firing (~2–3 min).
+
+## Evidence checklist (screenshots)
+
+> All screenshots are in `screenshots.docx`, attached to the Pull Request description (not committed to the repository).
+
+`kubectl get pods/svc/pvc`, app UI with menu + order message, Docker Hub repos, `/actuator/prometheus`, Prometheus Targets (UP), 3 PromQL results, dashboard with 4 panels, alert rule + Firing state.

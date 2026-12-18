@@ -15,6 +15,11 @@ public class MenuController {
     return Map.of("message","Demo order received","orderId","FOOD-"+System.currentTimeMillis(),"items",body.getOrDefault("items",List.of()));
   }
   @GetMapping("/health") public Map<String,String> health() { return Map.of("status","ok"); }
+  // Test helper for the latency alert demo: /api/slow?ms=1500
+  @GetMapping("/slow") public Map<String,Object> slow(@RequestParam(defaultValue="1500") long ms) throws InterruptedException {
+    Thread.sleep(Math.min(ms, 10000));
+    return Map.of("sleptMs", ms);
+  }
 }
 
 @RestController

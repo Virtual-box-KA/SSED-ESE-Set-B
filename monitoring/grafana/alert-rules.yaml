@@ -1,0 +1,40 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: food-ordering-alerts
+    folder: Food Ordering
+    interval: 1m                       # evaluation interval
+    rules:
+      - uid: food-high-latency
+        title: Food API p95 latency > 1s
+        condition: E
+        for: 2m                        # must hold for 2 consecutive minutes
+        noDataState: OK                # no traffic => no data => no alert
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: "p95 HTTP latency above 1s for 2 minutes"
+        data:
+          - refId: A                   # p95 latency (seconds)
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[1m])))
+              instant: true
+          - refId: B                   # request rate (minimum-traffic guard)
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: B
+              expr: sum(rate(http_server_requests_seconds_count[1m]))
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model: {refId: C, type: reduce, expression: A, reducer: last, settings: {mode: dropNN}}
+          - refId: D
+            datasourceUid: __expr__
+            model: {refId: D, type: reduce, expression: B, reducer: last, settings: {mode: dropNN}}
+          - refId: E                   # fire only if p95 > 1s AND traffic > 0.05 req/s
+            datasourceUid: __expr__
+            model: {refId: E, type: math, expression: "$C > 1 && $D > 0.05"}
